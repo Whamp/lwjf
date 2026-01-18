@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+#
+# lwjf - Lint-Warn-Judge-Fix CLI
+#
+# Usage:
+#   lwjf <command> [args]
+#
+# Commands:
+#   init          Initialize LWJF in current project
+#   judge         Evaluate a lint warning
+#   verify        Audit suppressions (CI)
+#   cache         Manage verdict cache
+#   help          Show this help
+#
+# Examples:
+#   lwjf init
+#   lwjf judge --file src/api.ts --line 10 --rule sequential-awaits
+#   lwjf verify --strict src/
+#   lwjf cache stats
+
+set -euo pipefail
+
+# Find LWJF installation directory
+if [[ -n "${LWJF_HOME:-}" ]]; then
+  LWJF_DIR="$LWJF_HOME"
+elif [[ -d "$HOME/.lwjf" ]]; then
+  LWJF_DIR="$HOME/.lwjf"
+elif [[ -L "${BASH_SOURCE[0]}" ]]; then
+  LWJF_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+else
+  LWJF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+
+export LWJF_SKILL_DIR="$LWJF_DIR"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+usage() {
+  cat <<EOF
+${BOLD}lwjf${NC} - Lint-Warn-Judge-Fix
+
+${BOLD}USAGE${NC}
+    lwjf <command> [options]
+
+${BOLD}COMMANDS${NC}
+    init              Initialize LWJF in current project
+    judge             Evaluate a lint warning with AI
+    verify            Audit suppressions for CI
+    cache             Manage verdict cache
+    help              Show this help
+
+${BOLD}EXAMPLES${NC}
+    lwjf init
+    lwjf judge --file src/api.ts --line 10 --rule sequential-awaits
+    lwjf verify --strict src/
+    lwjf cache stats
+    lwjf cache clear --all
+
+${BOLD}ENVIRONMENT${NC}
+    LWJF_HOME             Override installation directory
+    LWJF_JUDGE_MODEL      Model for judge (default: google/gemini-2.5-pro)
+    LWJF_CACHE_TTL        Cache TTL in seconds (default: 604800)
+
+${BOLD}DOCUMENTATION${NC}
+    $LWJF_DIR/README.md
+
+EOF
+}
+
+cmd_init() {
+  echo -e "${BLUE}Initializing LWJF in $(pwd)${NC}"
+  
+  # Create .oxlintrc.json if not exists
+  if [[ ! -f ".oxlintrc.json" ]]; then
+    cat > .oxlintrc.json <<OXLINT
+{
+  "\$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "plugins": ["react"],
+  "jsPlugins": [
+    "$LWJF_DIR/detectors/react-perf-async.js",
+    "$LWJF_DIR/detectors/react-perf-rerender.js",
+    "$LWJF_DIR/detectors/react-perf-js.js",
+    "$LWJF_DIR/detectors/react-perf-rendering.js",
+    "$LWJF_DIR/detectors/react-perf-bundle.js"
+  ]
+}
+OXLINT
+    echo -e "  ${GREEN}✓${NC} Created .oxlintrc.json"
+  else
+    echo -e "  ${BLUE}→${NC} .oxlintrc.json already exists"
+  fi
+  
+  # Create .lwjf.yaml if not exists
+  if [[ ! -f ".lwjf.yaml" ]]; then
+    cp "$LWJF_DIR/templates/lwjf-config.yaml" .lwjf.yaml
+    echo -e "  ${GREEN}✓${NC} Created .lwjf.yaml"
+  else
+    echo -e "  ${BLUE}→${NC} .lwjf.yaml already exists"
+  fi
+  
+  # Install pre-commit hook
+  if [[ -d ".git" ]]; then
+    if [[ ! -f ".git/hooks/pre-commit" ]]; then
+      ln -sf "$LWJF_DIR/bin/lwjf-pre-commit" .git/hooks/pre-commit
+      echo -e "  ${GREEN}✓${NC} Installed pre-commit hook"
+    else
+      echo -e "  ${BLUE}→${NC} pre-commit hook already exists"
+    fi
+  else
+    echo -e "  ${RED}!${NC} Not a git repository - skipping hook"
+  fi
+  
+  # Add to .gitignore
+  if [[ -f ".gitignore" ]]; then
+    if ! grep -q "^\.lwjf-cache" .gitignore 2>/dev/null; then
+      echo ".lwjf-cache/" >> .gitignore
+      echo -e "  ${GREEN}✓${NC} Added .lwjf-cache/ to .gitignore"
+    fi
+  else
+    echo ".lwjf-cache/" > .gitignore
+    echo -e "  ${GREEN}✓${NC} Created .gitignore"
+  fi
+  
+  echo ""
+  echo -e "${GREEN}LWJF initialized!${NC}"
+  echo ""
+  echo "Next steps:"
+  echo "  1. Run 'oxlint -c .oxlintrc.json src/' to see warnings"
+  echo "  2. Commit to trigger the judge"
+}
+
+# Dispatch to subcommand
+case "${1:-help}" in
+  init)
+    shift
+    cmd_init "$@"
+    ;;
+  judge)
+    shift
+    exec "$LWJF_DIR/bin/lwjf-judge" "$@"
+    ;;
+  verify)
+    shift
+    exec "$LWJF_DIR/bin/lwjf-ci-verify" "$@"
+    ;;
+  cache)
+    shift
+    exec "$LWJF_DIR/bin/lwjf-cache" "$@"
+    ;;
+  pre-commit)
+    shift
+    exec "$LWJF_DIR/bin/lwjf-pre-commit" "$@"
+    ;;
+  help|--help|-h)
+    usage
+    ;;
+  *)
+    echo -e "${RED}Unknown command: $1${NC}" >&2
+    echo "Run 'lwjf help' for usage" >&2
+    exit 1
+    ;;
+esac

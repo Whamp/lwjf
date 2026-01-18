@@ -1,0 +1,57 @@
+# Rule Classification Template
+# Copy this file and fill in for each rule
+
+rule:
+  id: ""
+  name: ""
+  source: "vercel-react-best-practices"
+  source_file: ""
+
+impact:
+  level: MEDIUM  # CRITICAL | HIGH | MEDIUM | LOW
+  description: ""
+
+classification:
+  type: heuristic  # exact | heuristic | semantic | config | suggestion
+  detection:
+    method: ast    # ast | regex | import-graph | none
+    pattern: ""
+    ast_selector: ""
+    confidence: medium  # high | medium | low
+    false_positive_risk: medium  # high | medium | low
+    false_positive_examples:
+      - ""
+
+enforcement:
+  edit_time:
+    action: warn  # error | warn | off
+    message: ""
+  pre_commit:
+    action: judge  # judge | skip | block
+  ci:
+    action: verify  # verify | audit | skip
+
+fix:
+  pattern:
+    before: |
+      // Example incorrect code
+    after: |
+      // Example correct code
+  complexity: moderate  # trivial | moderate | complex
+  auto_fixable: false
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: ""
+      description: ""
+      evidence_required: ""
+  invalid_reasons:
+    - ""
+
+judge:
+  evaluation_prompt: "prompts/<rule-id>.md"
+  context_lines: 10
+  related_rules: []
+
+tags: []

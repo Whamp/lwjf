@@ -1,0 +1,71 @@
+rule:
+  id: rerender-dependencies
+  name: "Narrow Effect Dependencies"
+  source: "vercel-react-best-practices"
+  source_file: "rules/rerender-dependencies.md"
+
+impact:
+  level: LOW
+  description: "Minimizes effect re-runs by using primitive dependencies"
+
+classification:
+  type: heuristic
+  detection:
+    method: ast
+    pattern: "useEffect/useMemo/useCallback with object identifier in dependency array"
+    ast_selector: "CallExpression[callee.name=/^use(Effect|Memo|Callback)$/] ArrayExpression > Identifier"
+    confidence: low
+    false_positive_risk: high
+    false_positive_examples:
+      - "Object identity is intentionally tracked"
+      - "Object is stable (from context, ref, or memoized)"
+      - "All properties of object are used in effect"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "Object '{{name}}' in dependency array may cause unnecessary re-runs. Consider using specific properties."
+  pre_commit:
+    action: judge  # Need to check if object identity matters
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      useEffect(() => {
+        console.log(user.id)
+      }, [user])
+    after: |
+      useEffect(() => {
+        console.log(user.id)
+      }, [user.id])
+  complexity: trivial
+  auto_fixable: false  # Need to verify which properties are actually used
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: stable-reference
+      description: "Object reference is stable (context, ref, memoized)"
+      evidence_required: "Show where the object is created/memoized"
+    - category: identity-tracking
+      description: "Intentionally tracking object identity changes"
+      evidence_required: "Explain why identity matters vs properties"
+    - category: all-properties-used
+      description: "Effect uses all or most object properties"
+      evidence_required: "List the properties used in effect body"
+  invalid_reasons:
+    - "Not understanding that objects compare by reference"
+    - "Assuming React will deep-compare objects"
+
+judge:
+  evaluation_prompt: "prompts/rerender-dependencies.md"
+  context_lines: 15
+  related_rules: []
+
+tags:
+  - rerender
+  - useEffect
+  - dependencies
+  - optimization

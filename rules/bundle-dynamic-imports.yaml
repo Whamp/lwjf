@@ -1,0 +1,84 @@
+# Rule: Dynamic Imports for Heavy Components
+# Type: config - Architecture decision, not statically detectable
+
+rule:
+  id: "bundle-dynamic-imports"
+  name: "Dynamic Imports for Heavy Components"
+  source: "vercel-react-best-practices"
+  source_file: "rules/bundle-dynamic-imports.md"
+
+impact:
+  level: CRITICAL
+  description: "directly affects TTI and LCP - large components like Monaco (~300KB) block main bundle"
+
+classification:
+  type: config
+  detection:
+    method: none
+    pattern: "Cannot detect automatically - requires knowing which components are 'heavy'"
+    confidence: null
+    false_positive_risk: null
+    false_positive_examples:
+      - "Not applicable - no automatic detection"
+
+enforcement:
+  edit_time:
+    action: off
+    message: null
+  pre_commit:
+    action: skip
+  ci:
+    action: audit
+
+fix:
+  pattern:
+    before: |
+      import { MonacoEditor } from './monaco-editor'
+      
+      function CodePanel({ code }: { code: string }) {
+        return <MonacoEditor value={code} />
+      }
+    after: |
+      import dynamic from 'next/dynamic'
+      
+      const MonacoEditor = dynamic(
+        () => import('./monaco-editor').then(m => m.MonacoEditor),
+        { ssr: false }
+      )
+      
+      function CodePanel({ code }: { code: string }) {
+        return <MonacoEditor value={code} />
+      }
+  complexity: moderate
+  auto_fixable: false
+
+suppression:
+  allowed: false
+  valid_reasons: []
+  invalid_reasons:
+    - "Not applicable - this is a recommendation, not a lint rule"
+
+judge:
+  evaluation_prompt: "prompts/bundle-dynamic-imports.md"
+  context_lines: 20
+  related_rules:
+    - "bundle-defer-third-party"
+    - "bundle-barrel-imports"
+
+tags:
+  - bundle
+  - dynamic-import
+  - code-splitting
+  - next-dynamic
+  - config
+
+# Usage notes:
+# This rule is enforced through code review and architecture decisions.
+# Heavy components to consider:
+#   - Rich text editors (Monaco, CodeMirror, TipTap)
+#   - Charts (Recharts, D3, Chart.js)
+#   - Maps (Mapbox, Google Maps, Leaflet)
+#   - PDF viewers
+#   - Video players
+#   - Date pickers with complex UIs
+#   - Markdown renderers with syntax highlighting

@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+#
+# lwjf-cache: Cache management for LWJF verdicts
+#
+# Usage:
+#   lwjf-cache get <key>           # Get cached verdict (exits 1 if miss)
+#   lwjf-cache set <key> <verdict> # Store verdict
+#   lwjf-cache key <file> <line> <rule> [context]  # Generate cache key
+#   lwjf-cache clear [--rule <rule>] [--all]       # Clear cache entries
+#   lwjf-cache stats                               # Show cache statistics
+#   lwjf-cache invalidate-prompts                  # Invalidate on prompt changes
+#
+# Environment:
+#   LWJF_CACHE_DIR    Cache directory (default: .lwjf-cache in project root)
+#   LWJF_CACHE_TTL    TTL in seconds (default: 604800 = 7 days)
+
+set -euo pipefail
+
+# Configuration
+CACHE_DIR="${LWJF_CACHE_DIR:-.lwjf-cache}"
+CACHE_TTL="${LWJF_CACHE_TTL:-604800}"  # 7 days default
+SKILL_DIR="${LWJF_SKILL_DIR:-$HOME/skills/lwjf}"
+
+# Ensure cache directory exists
+mkdir -p "$CACHE_DIR"
+
+# Add to .gitignore if not present
+if [[ -f ".gitignore" ]] && ! grep -q "^\.lwjf-cache" ".gitignore" 2>/dev/null; then
+  echo ".lwjf-cache/" >> ".gitignore"
+fi
+
+# Generate a cache key from file content, line, and rule
+# Key is based on content hash, not file path (content matters, not location)
+generate_key() {
+  local file="$1"
+  local line="$2"
+  local rule="$3"
+  local context="${4:-10}"
+  
+  if [[ ! -f "$file" ]]; then
+    echo "error: file not found: $file" >&2
+    return 1
+  fi
+  
+  # Extract context around the line
+  local start=$((line - context))
+  [[ $start -lt 1 ]] && start=1
+  local end=$((line + context))
+  
+  local code_snippet
+  code_snippet=$(sed -n "${start},${end}p" "$file")
+  
+  # Hash the code snippet + rule (not file path - content is what matters)
+  local content_hash
+  content_hash=$(echo "${code_snippet}|${rule}" | sha256sum | cut -d' ' -f1)
+  
+  # Use first 16 chars of hash for shorter keys
+  echo "${content_hash:0:16}"
+}
+
+# Get cached verdict
+cache_get() {
+  local key="$1"
+  local cache_file="${CACHE_DIR}/${key}.json"
+  
+  if [[ ! -f "$cache_file" ]]; then
+    return 1  # Cache miss
+  fi
+  
+  # Check TTL
+  local now
+  now=$(date +%s)
+  local cached_at
+  cached_at=$(jq -r '.cached_at // 0' "$cache_file")
+  local age=$((now - cached_at))
+  
+  if [[ $age -gt $CACHE_TTL ]]; then
+    rm -f "$cache_file"
+    return 1  # Expired
+  fi
+  
+  # Check if verdict was ESCALATE (never cache these)
+  local verdict_type
+  verdict_type=$(jq -r '.verdict_type // ""' "$cache_file")
+  if [[ "$verdict_type" == "ESCALATE" ]]; then
+    rm -f "$cache_file"
+    return 1  # Don't use cached ESCALATE
+  fi
+  
+  # Return cached verdict
+  jq -r '.verdict' "$cache_file"
+  return 0
+}
+
+# Set cached verdict
+cache_set() {
+  local key="$1"
+  local verdict="$2"
+  local cache_file="${CACHE_DIR}/${key}.json"
+  
+  # Extract verdict type (FIX, SUPPRESS, ESCALATE)
+  local verdict_type
+  verdict_type=$(echo "$verdict" | grep -oP 'VERDICT:\s*\K\w+' | head -1 || echo "UNKNOWN")
+  
+  # Don't cache ESCALATE verdicts
+  if [[ "$verdict_type" == "ESCALATE" ]]; then
+    return 0
+  fi
+  
+  # Store with metadata
+  local now
+  now=$(date +%s)
+  
+  jq -n \
+    --arg verdict "$verdict" \
+    --arg verdict_type "$verdict_type" \
+    --argjson cached_at "$now" \
+    --arg prompts_hash "$(get_prompts_hash)" \
+    '{
+      verdict: $verdict,
+      verdict_type: $verdict_type,
+      cached_at: $cached_at,
+      prompts_hash: $prompts_hash
+    }' > "$cache_file"
+}
+
+# Get hash of all prompt files (for invalidation)
+get_prompts_hash() {
+  local prompts_dir="${SKILL_DIR}/prompts"
+  if [[ -d "$prompts_dir" ]]; then
+    find "$prompts_dir" -name "*.md" -exec sha256sum {} \; 2>/dev/null | sha256sum | cut -d' ' -f1 | cut -c1-16
+  else
+    echo "no-prompts"
+  fi
+}
+
+# Clear cache entries
+cache_clear() {
+  local rule=""
+  local all=0
+  
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --rule) rule="$2"; shift 2 ;;
+      --all) all=1; shift ;;
+      *) shift ;;
+    esac
+  done
+  
+  if [[ $all -eq 1 ]]; then
+    rm -rf "${CACHE_DIR:-.lwjf-cache}"/*
+    echo "Cleared all cache entries"
+    return 0
+  fi
+  
+  if [[ -n "$rule" ]]; then
+    # Would need to store rule in cache file to filter - for now, clear all
+    echo "Rule-specific clearing not yet implemented. Use --all."
+    return 1
+  fi
+  
+  echo "Usage: lwjf-cache clear [--rule <rule>] [--all]"
+  return 1
+}
+
+# Show cache statistics
+cache_stats() {
+  local total=0
+  local expired=0
+  local valid=0
+  local by_type_fix=0
+  local by_type_suppress=0
+  local now
+  now=$(date +%s)
+  
+  for cache_file in "${CACHE_DIR}"/*.json; do
+    [[ ! -f "$cache_file" ]] && continue
+    total=$((total + 1))
+    
+    local cached_at
+    cached_at=$(jq -r '.cached_at // 0' "$cache_file")
+    local age=$((now - cached_at))
+    
+    if [[ $age -gt $CACHE_TTL ]]; then
+      expired=$((expired + 1))
+    else
+      valid=$((valid + 1))
+      
+      local verdict_type
+      verdict_type=$(jq -r '.verdict_type // ""' "$cache_file")
+      case "$verdict_type" in
+        FIX) by_type_fix=$((by_type_fix + 1)) ;;
+        SUPPRESS) by_type_suppress=$((by_type_suppress + 1)) ;;
+      esac
+    fi
+  done
+  
+  echo "LWJF Cache Statistics"
+  echo "━━━━━━━━━━━━━━━━━━━━━"
+  echo "  Location: ${CACHE_DIR}"
+  echo "  TTL: ${CACHE_TTL}s ($(( CACHE_TTL / 86400 )) days)"
+  echo ""
+  echo "  Total entries: $total"
+  echo "  Valid: $valid"
+  echo "  Expired: $expired"
+  echo ""
+  echo "  By verdict:"
+  echo "    FIX: $by_type_fix"
+  echo "    SUPPRESS: $by_type_suppress"
+  echo "    ESCALATE: 0 (never cached)"
+}
+
+# Invalidate cache if prompts have changed
+invalidate_on_prompts() {
+  local current_hash
+  current_hash=$(get_prompts_hash)
+  local hash_file="${CACHE_DIR}/.prompts_hash"
+  
+  if [[ -f "$hash_file" ]]; then
+    local stored_hash
+    stored_hash=$(cat "$hash_file")
+    
+    if [[ "$stored_hash" != "$current_hash" ]]; then
+      echo "Prompts changed, invalidating cache..."
+      rm -rf "${CACHE_DIR:-.lwjf-cache}"/*.json
+      echo "$current_hash" > "$hash_file"
+      return 0
+    fi
+  else
+    echo "$current_hash" > "$hash_file"
+  fi
+  
+  return 0
+}
+
+# Main command dispatch
+case "${1:-}" in
+  key)
+    shift
+    generate_key "$@"
+    ;;
+  get)
+    shift
+    cache_get "$1"
+    ;;
+  set)
+    shift
+    cache_set "$1" "$2"
+    ;;
+  clear)
+    shift
+    cache_clear "$@"
+    ;;
+  stats)
+    cache_stats
+    ;;
+  invalidate-prompts)
+    invalidate_on_prompts
+    ;;
+  *)
+    echo "Usage: lwjf-cache <command> [args]"
+    echo ""
+    echo "Commands:"
+    echo "  key <file> <line> <rule>  Generate cache key"
+    echo "  get <key>                 Get cached verdict"
+    echo "  set <key> <verdict>       Store verdict"
+    echo "  clear [--all]             Clear cache"
+    echo "  stats                     Show statistics"
+    echo "  invalidate-prompts        Check and invalidate on prompt changes"
+    exit 1
+    ;;
+esac

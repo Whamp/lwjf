@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "jsPlugins": [
+    "../detectors/react-perf-async.js",
+    "../detectors/react-perf-rerender.js",
+    "../detectors/react-perf-js.js",
+    "../detectors/react-perf-rendering.js",
+    "../detectors/react-perf-bundle.js"
+  ],
+  "rules": {
+    "react-perf-async/sequential-awaits": "warn",
+    "react-perf-async/defer-await": "warn",
+    "react-perf-rerender/lazy-state-init": "error",
+    "react-perf-rerender/narrow-dependencies": "warn",
+    "react-perf-js/hoist-regexp": "warn",
+    "react-perf-js/tosorted-immutable": "warn",
+    "react-perf-rendering/conditional-render": "warn",
+    "react-perf-bundle/barrel-imports": "warn"
+  }
+}

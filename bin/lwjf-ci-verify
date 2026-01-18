@@ -1,0 +1,390 @@
+#!/usr/bin/env bash
+#
+# lwjf-ci-verify: Audit LWJF suppressions at CI time
+#
+# Validates suppression comments and checks budget limits.
+#
+# Usage:
+#   lwjf-ci-verify [options] [files...]
+#
+# Options:
+#   --budget-file FILE    Load budget config from FILE (default: .lwjf.yaml)
+#   --format FORMAT       Output format: pretty, json, summary (default: pretty)
+#   --strict              Exit 1 on any invalid suppression
+#   --help                Show this help
+#
+# Environment:
+#   LWJF_SKILL_DIR        Override skill directory (default: ~/skills/lwjf)
+#   LWJF_MAX_PER_FILE     Max suppressions per file (default: 5)
+#   LWJF_MAX_PER_PR       Max suppressions per PR (default: 15)
+
+set -euo pipefail
+
+# Configuration
+SKILL_DIR="${LWJF_SKILL_DIR:-$HOME/skills/lwjf}"
+RULES_DIR="${SKILL_DIR}/rules"
+MAX_PER_FILE="${LWJF_MAX_PER_FILE:-5}"
+MAX_PER_PR="${LWJF_MAX_PER_PR:-15}"
+BUDGET_FILE=""
+FORMAT="pretty"
+STRICT=0
+FILES=()
+
+# Colors (disabled if not tty)
+if [[ -t 1 ]]; then
+  RED='\033[0;31m'
+  GREEN='\033[0;32m'
+  YELLOW='\033[1;33m'
+  BLUE='\033[0;34m'
+  BOLD='\033[1m'
+  NC='\033[0m'
+else
+  RED='' GREEN='' YELLOW='' BLUE='' BOLD='' NC=''
+fi
+
+usage() {
+  sed -n '3,17p' "$0" | sed 's/^#//'
+  exit 0
+}
+
+error() { echo -e "${RED}error:${NC} $*" >&2; }
+warn() { echo -e "${YELLOW}warning:${NC} $*" >&2; }
+info() { echo -e "${BLUE}info:${NC} $*"; }
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --budget-file) BUDGET_FILE="$2"; shift 2 ;;
+    --format) FORMAT="$2"; shift 2 ;;
+    --strict) STRICT=1; shift ;;
+    --help|-h) usage ;;
+    -*) error "Unknown option: $1"; exit 1 ;;
+    *) FILES+=("$1"); shift ;;
+  esac
+done
+
+# Load budget from config file if specified
+if [[ -n "$BUDGET_FILE" ]] && [[ -f "$BUDGET_FILE" ]]; then
+  if command -v yq &>/dev/null; then
+    MAX_PER_FILE=$(yq -r '.suppressions.max_per_file // 5' "$BUDGET_FILE")
+    MAX_PER_PR=$(yq -r '.suppressions.max_per_pr // 15' "$BUDGET_FILE")
+  fi
+elif [[ -f ".lwjf.yaml" ]]; then
+  BUDGET_FILE=".lwjf.yaml"
+  if command -v yq &>/dev/null; then
+    MAX_PER_FILE=$(yq -r '.suppressions.max_per_file // 5' "$BUDGET_FILE")
+    MAX_PER_PR=$(yq -r '.suppressions.max_per_pr // 15' "$BUDGET_FILE")
+  fi
+fi
+
+# If no files specified, find all TS/JS files
+if [[ ${#FILES[@]} -eq 0 ]]; then
+  mapfile -t FILES < <(find . -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.jsx" \) \
+    -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/dist/*" -not -path "*/build/*" 2>/dev/null)
+fi
+
+if [[ ${#FILES[@]} -eq 0 ]]; then
+  if [[ "$FORMAT" == "json" ]]; then
+    echo '{"suppressions":[],"errors":[],"stats":{"total":0,"valid":0,"invalid":0}}'
+  else
+    info "No files to check"
+  fi
+  exit 0
+fi
+
+# Load valid categories for each rule
+declare -A RULE_CATEGORIES
+
+load_rule_categories() {
+  local rule_file="$1"
+  local rule_id
+  
+  if [[ ! -f "$rule_file" ]]; then
+    return
+  fi
+  
+  rule_id=$(basename "$rule_file" .yaml)
+  [[ "$rule_id" == "_template" ]] && return
+  
+  # Extract valid categories using grep/sed (avoid yq dependency for portability)
+  local categories=""
+  if command -v yq &>/dev/null; then
+    categories=$(yq -r '.suppression.valid_reasons[]?.category // empty' "$rule_file" 2>/dev/null | tr '\n' ',' || echo "")
+  else
+    # Fallback: simple grep for category lines
+    categories=$(grep -A1 "category:" "$rule_file" 2>/dev/null | grep "category:" | sed 's/.*category:\s*//' | tr -d '"' | tr '\n' ',' || echo "")
+  fi
+  
+  RULE_CATEGORIES["$rule_id"]="${categories%,}"
+}
+
+# Load all rule categories
+for rule_file in "$RULES_DIR"/*.yaml; do
+  load_rule_categories "$rule_file"
+done
+
+# Data structures for results
+declare -a ALL_SUPPRESSIONS=()
+declare -a ERRORS=()
+declare -A FILE_COUNTS=()
+TOTAL_COUNT=0
+VALID_COUNT=0
+INVALID_COUNT=0
+
+# Parse a suppression block starting at given line
+# Supports three formats:
+# 1. Multi-line: // lwjf-suppress: rule \n // category: cat \n // evidence: ev
+# 2. Compact:    // lwjf-suppress: rule | category | evidence
+# 3. Inline:     code // lwjf-suppress: rule | category | evidence
+parse_suppression() {
+  local file="$1"
+  local line_num="$2"
+  local rule_id="$3"
+  local suppress_line
+  
+  suppress_line=$(sed -n "${line_num}p" "$file")
+  
+  local category=""
+  local evidence=""
+  
+  # Check for compact/inline format (pipe-delimited)
+  if echo "$suppress_line" | grep -q '|'; then
+    # Format: rule | category | evidence
+    local parts
+    parts=$(echo "$suppress_line" | grep -oP 'lwjf-suppress:\s*\K[^|]+\|[^|]+\|.*' || echo "")
+    if [[ -n "$parts" ]]; then
+      category=$(echo "$parts" | cut -d'|' -f2 | xargs 2>/dev/null || echo "")
+      evidence=$(echo "$parts" | cut -d'|' -f3- | xargs 2>/dev/null || echo "")
+    fi
+  fi
+  
+  # If not found via compact format, try multi-line format
+  if [[ -z "$category" ]] || [[ -z "$evidence" ]]; then
+    local content
+    content=$(sed -n "${line_num},$((line_num + 5))p" "$file")
+    
+    # Look for category line (within next 3 lines)
+    if [[ -z "$category" ]]; then
+      category=$(echo "$content" | grep -oP '//\s*category:\s*\K.*' | head -1 | xargs 2>/dev/null || echo "")
+    fi
+    
+    # Look for evidence line (within next 3 lines)
+    if [[ -z "$evidence" ]]; then
+      evidence=$(echo "$content" | grep -oP '//\s*evidence:\s*\K.*' | head -1 | xargs 2>/dev/null || echo "")
+    fi
+  fi
+  
+  echo "${category}|${evidence}"
+}
+
+# Validate a suppression
+validate_suppression() {
+  local file="$1"
+  local line_num="$2"
+  local rule_id="$3"
+  local category="$4"
+  local evidence="$5"
+  
+  local errors=()
+  
+  # Check 1: Category is present
+  if [[ -z "$category" ]]; then
+    errors+=("missing category")
+  else
+    # Check 2: Category is valid for this rule
+    local base_rule="${rule_id#*/}"  # Remove plugin prefix if present
+    base_rule="${base_rule%%-*}"     # Get base rule name
+    
+    # Find matching rule
+    local found_rule=""
+    for rule in "${!RULE_CATEGORIES[@]}"; do
+      if [[ "$rule_id" == *"$rule"* ]] || [[ "$rule" == *"$base_rule"* ]]; then
+        found_rule="$rule"
+        break
+      fi
+    done
+    
+    if [[ -n "$found_rule" ]] && [[ -n "${RULE_CATEGORIES[$found_rule]}" ]]; then
+      if [[ ! ",${RULE_CATEGORIES[$found_rule]}," == *",$category,"* ]]; then
+        errors+=("invalid category '$category' for rule $rule_id")
+      fi
+    fi
+  fi
+  
+  # Check 3: Evidence is present
+  if [[ -z "$evidence" ]]; then
+    errors+=("missing evidence")
+  elif [[ ${#evidence} -lt 10 ]]; then
+    errors+=("evidence too short (must be meaningful)")
+  fi
+  
+  # Return errors joined by semicolon
+  local IFS=';'
+  echo "${errors[*]}"
+}
+
+# Process each file
+for file in "${FILES[@]}"; do
+  [[ ! -f "$file" ]] && continue
+  
+  file_count=0
+  
+  # Find all lwjf-suppress comments
+  while IFS=: read -r line_num match; do
+    [[ -z "$line_num" ]] && continue
+    
+    # Extract rule ID
+    rule_id=$(echo "$match" | grep -oP 'lwjf-suppress:\s*\K[^\s]+' || echo "")
+    [[ -z "$rule_id" ]] && continue
+    
+    # Parse category and evidence from following lines
+    parsed=$(parse_suppression "$file" "$line_num" "$rule_id")
+    category="${parsed%%|*}"
+    evidence="${parsed#*|}"
+    
+    # Validate
+    validation_errors=$(validate_suppression "$file" "$line_num" "$rule_id" "$category" "$evidence")
+    
+    # Record suppression
+    suppression_json=$(jq -n \
+      --arg file "$file" \
+      --arg line "$line_num" \
+      --arg rule "$rule_id" \
+      --arg category "$category" \
+      --arg evidence "$evidence" \
+      --arg errors "$validation_errors" \
+      '{file: $file, line: ($line|tonumber), rule: $rule, category: $category, evidence: $evidence, errors: $errors}')
+    
+    ALL_SUPPRESSIONS+=("$suppression_json")
+    TOTAL_COUNT=$((TOTAL_COUNT + 1))
+    file_count=$((file_count + 1))
+    
+    if [[ -z "$validation_errors" ]]; then
+      VALID_COUNT=$((VALID_COUNT + 1))
+    else
+      INVALID_COUNT=$((INVALID_COUNT + 1))
+      ERRORS+=("$file:$line_num - $validation_errors")
+    fi
+    
+  done < <(grep -n "lwjf-suppress:" "$file" 2>/dev/null || true)
+  
+  # Track per-file count
+  if [[ $file_count -gt 0 ]]; then
+    FILE_COUNTS["$file"]=$file_count
+  fi
+done
+
+# Check budgets
+BUDGET_ERRORS=()
+
+# Per-file budget
+for file in "${!FILE_COUNTS[@]}"; do
+  count="${FILE_COUNTS[$file]}"
+  if [[ $count -gt $MAX_PER_FILE ]]; then
+    BUDGET_ERRORS+=("$file has $count suppressions (max: $MAX_PER_FILE)")
+  fi
+done
+
+# Total budget (PR scope)
+if [[ $TOTAL_COUNT -gt $MAX_PER_PR ]]; then
+  BUDGET_ERRORS+=("Total suppressions: $TOTAL_COUNT (max: $MAX_PER_PR)")
+fi
+
+# Output results
+case "$FORMAT" in
+  json)
+    # Build JSON output
+    suppressions_json=$(printf '%s\n' "${ALL_SUPPRESSIONS[@]}" | jq -s '.')
+    errors_json=$(printf '%s\n' "${ERRORS[@]}" "${BUDGET_ERRORS[@]}" | jq -R -s 'split("\n") | map(select(length > 0))')
+    
+    jq -n \
+      --argjson suppressions "$suppressions_json" \
+      --argjson errors "$errors_json" \
+      --argjson total "$TOTAL_COUNT" \
+      --argjson valid "$VALID_COUNT" \
+      --argjson invalid "$INVALID_COUNT" \
+      --argjson budget_violations "${#BUDGET_ERRORS[@]}" \
+      '{
+        suppressions: $suppressions,
+        errors: $errors,
+        stats: {
+          total: $total,
+          valid: $valid,
+          invalid: $invalid,
+          budget_violations: $budget_violations
+        }
+      }'
+    ;;
+    
+  summary)
+    echo "Suppressions: $TOTAL_COUNT total, $VALID_COUNT valid, $INVALID_COUNT invalid"
+    [[ ${#BUDGET_ERRORS[@]} -gt 0 ]] && echo "Budget violations: ${#BUDGET_ERRORS[@]}"
+    ;;
+    
+  pretty|*)
+    echo ""
+    echo -e "${BOLD}LWJF Suppression Audit${NC}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    
+    # Stats
+    echo -e "${BOLD}Summary${NC}"
+    echo "  Total suppressions: $TOTAL_COUNT"
+    echo -e "  Valid:   ${GREEN}$VALID_COUNT${NC}"
+    echo -e "  Invalid: ${RED}$INVALID_COUNT${NC}"
+    echo ""
+    
+    # Budget status
+    echo -e "${BOLD}Budget${NC}"
+    echo "  Max per file: $MAX_PER_FILE"
+    echo "  Max per PR:   $MAX_PER_PR"
+    
+    if [[ ${#BUDGET_ERRORS[@]} -gt 0 ]]; then
+      echo ""
+      echo -e "${YELLOW}Budget Violations:${NC}"
+      for err in "${BUDGET_ERRORS[@]}"; do
+        echo -e "  ${YELLOW}⚠${NC} $err"
+      done
+    fi
+    echo ""
+    
+    # Errors
+    if [[ ${#ERRORS[@]} -gt 0 ]]; then
+      echo -e "${BOLD}Validation Errors${NC}"
+      for err in "${ERRORS[@]}"; do
+        echo -e "  ${RED}✗${NC} $err"
+      done
+      echo ""
+    fi
+    
+    # Per-file breakdown (if any files have suppressions)
+    if [[ ${#FILE_COUNTS[@]} -gt 0 ]]; then
+      echo -e "${BOLD}Files with Suppressions${NC}"
+      for file in "${!FILE_COUNTS[@]}"; do
+        count="${FILE_COUNTS[$file]}"
+        if [[ $count -gt $MAX_PER_FILE ]]; then
+          echo -e "  ${RED}$count${NC} $file"
+        else
+          echo -e "  ${GREEN}$count${NC} $file"
+        fi
+      done
+      echo ""
+    fi
+    
+    # Final verdict
+    if [[ $INVALID_COUNT -eq 0 ]] && [[ ${#BUDGET_ERRORS[@]} -eq 0 ]]; then
+      echo -e "${GREEN}✓ All suppressions valid${NC}"
+    else
+      echo -e "${RED}✗ Issues found${NC}"
+    fi
+    ;;
+esac
+
+# Exit code
+if [[ $STRICT -eq 1 ]]; then
+  if [[ $INVALID_COUNT -gt 0 ]] || [[ ${#BUDGET_ERRORS[@]} -gt 0 ]]; then
+    exit 1
+  fi
+fi
+
+exit 0

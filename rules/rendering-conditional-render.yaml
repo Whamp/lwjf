@@ -1,0 +1,67 @@
+rule:
+  id: rendering-conditional-render
+  name: "Explicit Conditional Rendering"
+  source: "vercel-react-best-practices"
+  source_file: "rules/rendering-conditional-render.md"
+
+impact:
+  level: LOW
+  description: "Prevents rendering '0' or 'NaN' when using && with numbers"
+
+classification:
+  type: exact
+  detection:
+    method: ast
+    pattern: "JSX expression with && where left side could be 0 or NaN"
+    ast_selector: "JSXExpressionContainer > LogicalExpression[operator='&&']"
+    confidence: medium
+    false_positive_risk: medium
+    false_positive_examples:
+      - "Boolean variable that happens to have 'count' in name"
+      - "Explicit boolean coercion: {!!count && <X/>}"
+      - "Comparison: {count > 0 && <X/>}"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "{count && <X/>} renders '0' when count is 0. Use {count > 0 ? <X/> : null} or {!!count && <X/>}"
+  pre_commit:
+    action: judge  # Need to verify if variable can actually be 0/NaN
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      {count && <Badge>{count}</Badge>}
+    after: |
+      {count > 0 ? <Badge>{count}</Badge> : null}
+  complexity: trivial
+  auto_fixable: false  # Need to determine intent
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: always-positive
+      description: "Value is always positive (never 0 or negative)"
+      evidence_required: "Show initialization or invariant that ensures non-zero"
+    - category: boolean-typed
+      description: "Variable is actually boolean, not number"
+      evidence_required: "Show type annotation or assignment"
+    - category: intentional-zero-display
+      description: "Displaying '0' is intentional behavior"
+      evidence_required: "Explain why showing '0' is correct"
+  invalid_reasons:
+    - "Assuming count will never be 0 without proof"
+    - "Not understanding that 0 renders as text"
+
+judge:
+  evaluation_prompt: "prompts/rendering-conditional-render.md"
+  context_lines: 10
+  related_rules: []
+
+tags:
+  - rendering
+  - conditional
+  - jsx
+  - falsy-values

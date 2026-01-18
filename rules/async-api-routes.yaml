@@ -1,0 +1,84 @@
+rule:
+  id: async-api-routes
+  name: "Prevent Waterfall Chains in API Routes"
+  source: "vercel-react-best-practices"
+  source_file: "rules/async-api-routes.md"
+
+impact:
+  level: CRITICAL
+  description: "2-10× improvement by eliminating sequential round trips in API routes"
+
+classification:
+  type: heuristic
+  detection:
+    method: ast
+    pattern: "Sequential await statements in exported async functions (GET, POST, etc.)"
+    ast_selector: "ExportNamedDeclaration FunctionDeclaration[async=true] BlockStatement > ExpressionStatement[expression.type='AwaitExpression']"
+    confidence: medium
+    false_positive_risk: high
+    false_positive_examples:
+      - "Second await uses result from first (actual dependency)"
+      - "Operations must run in order due to side effects"
+      - "Error handling needs to stop on first failure"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "Sequential await statements in API route. Consider starting independent operations immediately."
+  pre_commit:
+    action: judge
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      export async function GET(request: Request) {
+        const session = await auth()
+        const config = await fetchConfig()
+        const data = await fetchData(session.user.id)
+        return Response.json({ data, config })
+      }
+    after: |
+      export async function GET(request: Request) {
+        const sessionPromise = auth()
+        const configPromise = fetchConfig()
+        const session = await sessionPromise
+        const [config, data] = await Promise.all([
+          configPromise,
+          fetchData(session.user.id)
+        ])
+        return Response.json({ data, config })
+      }
+  complexity: moderate
+  auto_fixable: false
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: dependency
+      description: "Second operation depends on result from first"
+      evidence_required: "Show which variable from first call is used in second"
+    - category: side-effect-ordering
+      description: "Operations have side effects that must occur in order"
+      evidence_required: "Describe the side effects and why order matters"
+    - category: error-semantics
+      description: "Must stop on first error, not collect all errors"
+      evidence_required: "Explain why partial success is not acceptable"
+  invalid_reasons:
+    - "Just saying 'intentional' without explanation"
+    - "Claiming dependency without showing which variable"
+
+judge:
+  evaluation_prompt: "prompts/async-api-routes.md"
+  context_lines: 20
+  related_rules:
+    - async-parallel
+
+tags:
+  - async
+  - api-routes
+  - server-actions
+  - waterfalls
+  - parallelization
+  - critical

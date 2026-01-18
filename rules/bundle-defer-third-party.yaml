@@ -1,0 +1,98 @@
+# Rule: Defer Non-Critical Third-Party Libraries
+# Type: config - Architecture decision, not statically detectable
+
+rule:
+  id: "bundle-defer-third-party"
+  name: "Defer Non-Critical Third-Party Libraries"
+  source: "vercel-react-best-practices"
+  source_file: "rules/bundle-defer-third-party.md"
+
+impact:
+  level: MEDIUM
+  description: "loads after hydration - non-critical libs don't block user interaction"
+
+classification:
+  type: config
+  detection:
+    method: none
+    pattern: "Cannot detect automatically - requires understanding if library is 'critical'"
+    confidence: null
+    false_positive_risk: null
+    false_positive_examples:
+      - "Not applicable - no automatic detection"
+
+enforcement:
+  edit_time:
+    action: off
+    message: null
+  pre_commit:
+    action: skip
+  ci:
+    action: audit
+
+fix:
+  pattern:
+    before: |
+      import { Analytics } from '@vercel/analytics/react'
+      
+      export default function RootLayout({ children }) {
+        return (
+          <html>
+            <body>
+              {children}
+              <Analytics />
+            </body>
+          </html>
+        )
+      }
+    after: |
+      import dynamic from 'next/dynamic'
+      
+      const Analytics = dynamic(
+        () => import('@vercel/analytics/react').then(m => m.Analytics),
+        { ssr: false }
+      )
+      
+      export default function RootLayout({ children }) {
+        return (
+          <html>
+            <body>
+              {children}
+              <Analytics />
+            </body>
+          </html>
+        )
+      }
+  complexity: trivial
+  auto_fixable: false
+
+suppression:
+  allowed: false
+  valid_reasons: []
+  invalid_reasons:
+    - "Not applicable - this is a recommendation, not a lint rule"
+
+judge:
+  evaluation_prompt: "prompts/bundle-defer-third-party.md"
+  context_lines: 20
+  related_rules:
+    - "bundle-dynamic-imports"
+    - "bundle-barrel-imports"
+
+tags:
+  - bundle
+  - third-party
+  - analytics
+  - defer
+  - config
+
+# Usage notes:
+# This rule is enforced through code review and architecture decisions.
+# Non-critical third-party libraries to defer:
+#   - Analytics (@vercel/analytics, Google Analytics, Segment)
+#   - Error tracking (Sentry, Bugsnag, LogRocket)
+#   - Chat widgets (Intercom, Crisp, Drift)
+#   - A/B testing (LaunchDarkly, Optimizely)
+#   - Session replay (FullStory, Hotjar)
+#   - Feedback widgets (Canny, UserVoice)
+#   - Social embeds (Twitter, Instagram widgets)

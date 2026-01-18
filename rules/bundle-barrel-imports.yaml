@@ -1,0 +1,70 @@
+rule:
+  id: bundle-barrel-imports
+  name: "Avoid Barrel File Imports"
+  source: "vercel-react-best-practices"
+  source_file: "rules/bundle-barrel-imports.md"
+
+impact:
+  level: CRITICAL
+  description: "200-800ms import cost, slow builds from loading thousands of unused modules"
+
+classification:
+  type: exact
+  detection:
+    method: ast
+    pattern: "Import from known barrel file packages (lucide-react, @mui/material, etc.)"
+    ast_selector: "ImportDeclaration[source.value=/^(lucide-react|@mui\\/material|@mui\\/icons-material|react-icons|@tabler\\/icons-react|lodash|date-fns)$/]"
+    confidence: high
+    false_positive_risk: low
+    false_positive_examples:
+      - "Project has optimizePackageImports configured in Next.js"
+      - "Using a bundler that handles barrel imports efficiently"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "Importing from barrel file '{{package}}' loads all modules. Use direct import: {{suggestion}}"
+  pre_commit:
+    action: judge  # Check if optimizePackageImports is configured
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      import { Check, X, Menu } from 'lucide-react'
+    after: |
+      import Check from 'lucide-react/dist/esm/icons/check'
+      import X from 'lucide-react/dist/esm/icons/x'
+      import Menu from 'lucide-react/dist/esm/icons/menu'
+  complexity: trivial
+  auto_fixable: true  # For known packages with predictable paths
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: optimize-configured
+      description: "Next.js optimizePackageImports is configured for this package"
+      evidence_required: "Show the next.config.js/ts with optimizePackageImports"
+    - category: bundler-optimized
+      description: "Bundler handles barrel imports efficiently"
+      evidence_required: "Name the bundler and its tree-shaking configuration"
+    - category: dev-only
+      description: "This import is only used in development/testing"
+      evidence_required: "Show that this file is excluded from production build"
+  invalid_reasons:
+    - "Claiming performance doesn't matter without measurement"
+    - "Preferring ergonomics without considering impact"
+
+judge:
+  evaluation_prompt: "prompts/bundle-barrel-imports.md"
+  context_lines: 5
+  related_rules: []
+
+tags:
+  - bundle
+  - imports
+  - tree-shaking
+  - barrel-files
+  - performance
+  - critical

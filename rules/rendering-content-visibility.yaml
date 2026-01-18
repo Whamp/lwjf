@@ -1,0 +1,83 @@
+# Rule: CSS content-visibility for Long Lists
+# Type: config - CSS recommendation, not statically detectable
+
+rule:
+  id: "rendering-content-visibility"
+  name: "CSS content-visibility for Long Lists"
+  source: "vercel-react-best-practices"
+  source_file: "rules/rendering-content-visibility.md"
+
+impact:
+  level: HIGH
+  description: "faster initial render - 10× improvement for 1000+ item lists"
+
+classification:
+  type: config
+  detection:
+    method: none
+    pattern: "Cannot detect automatically - requires knowing list length and performance needs"
+    confidence: null
+    false_positive_risk: null
+    false_positive_examples:
+      - "Not applicable - no automatic detection"
+
+enforcement:
+  edit_time:
+    action: off
+    message: null
+  pre_commit:
+    action: skip
+  ci:
+    action: audit
+
+fix:
+  pattern:
+    before: |
+      .message-item {
+        padding: 1rem;
+        border-bottom: 1px solid #eee;
+      }
+    after: |
+      .message-item {
+        padding: 1rem;
+        border-bottom: 1px solid #eee;
+        content-visibility: auto;
+        contain-intrinsic-size: 0 80px;
+      }
+  complexity: trivial
+  auto_fixable: false
+
+suppression:
+  allowed: false
+  valid_reasons: []
+  invalid_reasons:
+    - "Not applicable - this is a recommendation, not a lint rule"
+
+judge:
+  evaluation_prompt: "prompts/rendering-content-visibility.md"
+  context_lines: 30
+  related_rules:
+    - "rendering-conditional-render"
+
+tags:
+  - rendering
+  - css
+  - content-visibility
+  - long-lists
+  - performance
+  - config
+
+# Usage notes:
+# This rule is enforced through code review and CSS audits.
+# Apply content-visibility: auto when:
+#   - Rendering long scrollable lists (100+ items)
+#   - Message/chat interfaces
+#   - Feed-style content (social, news)
+#   - Data tables with many rows
+#   - Virtual scroll fallback for older browsers
+#
+# Key considerations:
+#   - Set contain-intrinsic-size to approximate item height
+#   - Works best when items have consistent heights
+#   - Browser skips layout/paint for off-screen items
+#   - Requires browser support (check caniuse.com)

@@ -1,0 +1,81 @@
+rule:
+  id: async-parallel
+  name: "Promise.all() for Independent Operations"
+  source: vercel-react-best-practices
+  source_file: rules/async-parallel.md
+
+impact:
+  level: CRITICAL
+  description: "2-10× improvement by eliminating sequential round trips"
+
+classification:
+  type: heuristic
+  detection:
+    method: ast
+    pattern: "Multiple await expressions in sequence within the same block, where operations appear independent"
+    ast_selector: "BlockStatement > ExpressionStatement[expression.type='AwaitExpression'] + ExpressionStatement[expression.type='AwaitExpression']"
+    confidence: medium
+    false_positive_risk: high
+    false_positive_examples:
+      - "Second await uses result from first (actual dependency)"
+      - "Operations must run in order due to side effects"
+      - "Rate limiting requires sequential execution"
+      - "Error handling needs to stop on first failure"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "Sequential await statements detected. Consider Promise.all() if operations are independent."
+  pre_commit:
+    action: judge
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      const user = await fetchUser()
+      const posts = await fetchPosts()
+      const comments = await fetchComments()
+    after: |
+      const [user, posts, comments] = await Promise.all([
+        fetchUser(),
+        fetchPosts(),
+        fetchComments()
+      ])
+  complexity: moderate
+  auto_fixable: false  # Requires verifying independence
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: dependency
+      description: "Second operation depends on result from first"
+      evidence_required: "Show which variable from first call is used in second"
+    - category: side-effect-ordering
+      description: "Operations have side effects that must occur in order"
+      evidence_required: "Describe the side effects and why order matters"
+    - category: rate-limiting
+      description: "API or resource requires sequential access"
+      evidence_required: "Name the API/resource and its rate limiting constraint"
+    - category: error-semantics
+      description: "Must stop on first error, not collect all errors"
+      evidence_required: "Explain why partial success is not acceptable"
+  invalid_reasons:
+    - "Just saying 'intentional' without explanation"
+    - "Claiming dependency without showing which variable"
+    - "Performance doesn't matter here (if it didn't matter, rule wouldn't flag)"
+
+judge:
+  evaluation_prompt: prompts/async-parallel.md
+  context_lines: 15
+  related_rules:
+    - async-dependencies  # For partial dependencies, consider better-all
+    - async-api-routes    # Same pattern in route handlers
+
+tags:
+  - async
+  - parallelization
+  - promises
+  - waterfalls
+  - critical

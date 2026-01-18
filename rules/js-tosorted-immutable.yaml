@@ -1,0 +1,70 @@
+rule:
+  id: js-tosorted-immutable
+  name: "Use toSorted() for Immutability"
+  source: "vercel-react-best-practices"
+  source_file: "rules/js-tosorted-immutable.md"
+
+impact:
+  level: HIGH
+  description: "Prevents mutation bugs in React state and props"
+
+classification:
+  type: heuristic
+  detection:
+    method: ast
+    pattern: ".sort() called where source might be state or props"
+    ast_selector: "CallExpression[callee.property.name='sort']"
+    confidence: medium
+    false_positive_risk: medium
+    false_positive_examples:
+      - ".sort() on a freshly created array ([...arr].sort())"
+      - ".sort() on array returned from method (arr.filter().sort())"
+      - "Local array variable that won't be reused"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: ".sort() mutates arrays in place. Use .toSorted() for immutability, or spread first: [...arr].sort()"
+  pre_commit:
+    action: judge  # Need to verify if mutation is safe
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      const sorted = users.sort((a, b) => a.name.localeCompare(b.name))
+    after: |
+      const sorted = users.toSorted((a, b) => a.name.localeCompare(b.name))
+  complexity: trivial
+  auto_fixable: false  # Need to verify source isn't already a copy
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: already-copied
+      description: "Array is already a copy (spread, slice, filter, map result)"
+      evidence_required: "Show the copy operation on the same line or preceding line"
+    - category: local-only
+      description: "Array is local and will not be used after sorting"
+      evidence_required: "Show array creation and that original is not accessed again"
+    - category: intentional-mutation
+      description: "Mutation is intentional for this use case"
+      evidence_required: "Explain why in-place mutation is desired"
+  invalid_reasons:
+    - "Sorting props or state without copying first"
+    - "Claiming it's copied when it's not"
+    - "Performance argument without measurement"
+
+judge:
+  evaluation_prompt: "prompts/js-tosorted-immutable.md"
+  context_lines: 10
+  related_rules: []
+
+tags:
+  - javascript
+  - arrays
+  - immutability
+  - react
+  - state
+  - mutation

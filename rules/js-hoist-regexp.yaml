@@ -1,0 +1,72 @@
+rule:
+  id: js-hoist-regexp
+  name: "Hoist RegExp Creation"
+  source: "vercel-react-best-practices"
+  source_file: "rules/js-hoist-regexp.md"
+
+impact:
+  level: LOW
+  description: "Avoids RegExp recreation on every render"
+
+classification:
+  type: exact
+  detection:
+    method: ast
+    pattern: "new RegExp() inside function/component body (not at module level or memoized)"
+    ast_selector: "FunctionDeclaration NewExpression[callee.name='RegExp'], ArrowFunctionExpression NewExpression[callee.name='RegExp']"
+    confidence: high
+    false_positive_risk: medium
+    false_positive_examples:
+      - "RegExp depends on runtime value and is properly memoized with useMemo"
+      - "One-time initialization in non-React function"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "new RegExp() inside function body. Hoist to module scope or memoize with useMemo()."
+  pre_commit:
+    action: judge  # Need to check if it's properly memoized
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      function Component({ query }) {
+        const regex = new RegExp(query, 'gi')
+        return text.replace(regex, match)
+      }
+    after: |
+      function Component({ query }) {
+        const regex = useMemo(() => new RegExp(query, 'gi'), [query])
+        return text.replace(regex, match)
+      }
+  complexity: moderate
+  auto_fixable: false  # Need to determine if hoisting or memoization is appropriate
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: memoized
+      description: "RegExp is created inside useMemo with correct dependencies"
+      evidence_required: "Show the useMemo wrapper and dependency array"
+    - category: one-time
+      description: "Function only runs once (e.g., initialization, not a component)"
+      evidence_required: "Explain when/how function is called"
+    - category: dynamic-pattern
+      description: "Pattern must change on every call and memoization not beneficial"
+      evidence_required: "Show why pattern changes and why caching doesn't help"
+  invalid_reasons:
+    - "Just saying 'performance is fine' without measurement"
+    - "Claiming it's memoized when useMemo is not present"
+
+judge:
+  evaluation_prompt: "prompts/js-hoist-regexp.md"
+  context_lines: 10
+  related_rules: []
+
+tags:
+  - javascript
+  - regexp
+  - optimization
+  - memoization

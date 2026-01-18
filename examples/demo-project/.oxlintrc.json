@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "plugins": ["react"],
+  "jsPlugins": [
+    "~/skills/lwjf/detectors/react-perf-async.js",
+    "~/skills/lwjf/detectors/react-perf-rerender.js",
+    "~/skills/lwjf/detectors/react-perf-js.js",
+    "~/skills/lwjf/detectors/react-perf-rendering.js",
+    "~/skills/lwjf/detectors/react-perf-bundle.js"
+  ],
+  "rules": {
+    "no-console": "off"
+  }
+}

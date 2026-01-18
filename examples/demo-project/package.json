@@ -1,0 +1,16 @@
+{
+  "name": "lwjf-demo",
+  "version": "1.0.0",
+  "description": "LWJF Demo Project",
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint -c .oxlintrc.json src/api.ts src/components.tsx src/utils.ts",
+    "lint:fixed": "oxlint -c .oxlintrc.json src/api-fixed.ts src/components-fixed.tsx src/utils-fixed.ts",
+    "lint:all": "oxlint -c .oxlintrc.json src/",
+    "verify": "~/skills/lwjf/scripts/lwjf-ci-verify src/"
+  },
+  "devDependencies": {
+    "oxlint": "^0.16.0",
+    "typescript": "^5.0.0"
+  }
+}

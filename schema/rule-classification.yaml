@@ -1,0 +1,79 @@
+# LWJF Rule Classification Schema
+# 
+# This schema defines how to classify a best practice rule
+# for tiered enforcement across edit-time, pre-commit, and CI.
+
+schema_version: "1.0"
+
+# Rule identification
+rule:
+  id: string                    # Unique identifier (e.g., "async-parallel")
+  name: string                  # Human-readable name
+  source: string                # Origin (e.g., "vercel-react-best-practices")
+  source_file: string           # Original rule file path
+  
+# Impact assessment  
+impact:
+  level: enum                   # CRITICAL | HIGH | MEDIUM | LOW
+  description: string           # e.g., "2-10× improvement"
+  
+# Classification determines enforcement strategy
+classification:
+  type: enum                    # exact | heuristic | semantic | config | suggestion
+  
+  # For exact/heuristic types
+  detection:
+    method: enum                # ast | regex | import-graph | none
+    pattern: string             # Description of what to detect
+    ast_selector: string        # Optional: ESLint-style AST selector
+    confidence: enum            # high | medium | low
+    false_positive_risk: enum   # high | medium | low
+    false_positive_examples:    # When does this fire incorrectly?
+      - string
+      
+# Enforcement at each stage
+enforcement:
+  edit_time:
+    action: enum                # error | warn | off
+    message: string             # What the developer sees
+    
+  pre_commit:
+    action: enum                # judge | skip | block
+    # judge = invoke Judge agent
+    # skip = already handled at edit-time
+    # block = always block, no judgment
+    
+  ci:
+    action: enum                # verify | audit | skip
+    # verify = validate suppressions
+    # audit = track statistics only
+    # skip = no CI check
+
+# Fix information
+fix:
+  pattern:
+    before: string              # Code pattern before fix
+    after: string               # Code pattern after fix
+  complexity: enum              # trivial | moderate | complex
+  auto_fixable: boolean         # Can be fixed mechanically?
+  
+# Suppression criteria
+suppression:
+  allowed: boolean              # Can this rule be suppressed?
+  valid_reasons:                # When is suppression legitimate?
+    - category: string          # e.g., "dependency"
+      description: string       # e.g., "Second operation depends on first result"
+      evidence_required: string # What must the suppression comment include?
+  invalid_reasons:              # Common lazy suppressions to reject
+    - string
+
+# Judge agent configuration
+judge:
+  evaluation_prompt: string     # Path to rule-specific prompt file
+  context_lines: integer        # How many lines of context to include
+  related_rules:                # Other rules to consider together
+    - string
+
+# Tags for filtering and grouping
+tags:
+  - string

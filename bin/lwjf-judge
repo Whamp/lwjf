@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+#
+# lwjf-judge: Invoke the LWJF Judge agent to evaluate a lint warning
+#
+# Usage:
+#   lwjf-judge --rule <rule-id> --file <path> --line <n> --code <snippet>
+#   lwjf-judge --warning <json>   # Full warning as JSON
+#
+# Options:
+#   --no-cache    Skip cache lookup and force fresh evaluation
+#   --cache-only  Only check cache, don't invoke judge on miss
+#
+# Output: Structured verdict (FIX/SUPPRESS/ESCALATE with details)
+
+set -euo pipefail
+
+SKILL_DIR="$(dirname "$(realpath "$0")")/.."
+JUDGE_SYSTEM="${SKILL_DIR}/prompts/judge-system.md"
+JUDGE_MODEL="${LWJF_JUDGE_MODEL:-google/gemini-2.5-pro}"
+TIMEOUT="${LWJF_JUDGE_TIMEOUT:-30}"
+CACHE_SCRIPT="${SKILL_DIR}/scripts/lwjf-cache"
+
+# Parse arguments
+RULE=""
+FILE=""
+LINE=""
+CODE=""
+WARNING_JSON=""
+NO_CACHE=0
+CACHE_ONLY=0
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --rule) RULE="$2"; shift 2 ;;
+    --file) FILE="$2"; shift 2 ;;
+    --line) LINE="$2"; shift 2 ;;
+    --code) CODE="$2"; shift 2 ;;
+    --warning) WARNING_JSON="$2"; shift 2 ;;
+    --no-cache) NO_CACHE=1; shift ;;
+    --cache-only) CACHE_ONLY=1; shift ;;
+    --help|-h)
+      echo "Usage: lwjf-judge --rule <id> --file <path> --line <n> --code <snippet>"
+      echo "       lwjf-judge --warning <json>"
+      echo ""
+      echo "Options:"
+      echo "  --no-cache    Skip cache, force fresh evaluation"
+      echo "  --cache-only  Only check cache, exit 1 on miss"
+      exit 0
+      ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+# Parse JSON warning if provided (oxlint format)
+if [[ -n "$WARNING_JSON" ]]; then
+  # oxlint uses 'code' for rule ID (e.g., "react-perf-async(sequential-awaits)")
+  RULE=$(echo "$WARNING_JSON" | jq -r '.code // .ruleId // ""')
+  FILE=$(echo "$WARNING_JSON" | jq -r '.filename // .file // ""')
+  # oxlint nests line under labels[0].span.line
+  LINE=$(echo "$WARNING_JSON" | jq -r '.labels[0].span.line // .line // ""')
+  # CODE is not in warning JSON, we'll extract from file below
+fi
+
+# Validate required fields
+if [[ -z "$RULE" ]] || [[ -z "$FILE" ]]; then
+  echo "Error: --rule and --file are required" >&2
+  exit 1
+fi
+
+# Default line to 1 if not provided
+LINE="${LINE:-1}"
+
+# Invalidate cache if prompts changed
+if [[ $NO_CACHE -eq 0 ]]; then
+  "$CACHE_SCRIPT" invalidate-prompts 2>/dev/null || true
+fi
+
+# Generate cache key
+CACHE_KEY=""
+if [[ -f "$FILE" ]]; then
+  CACHE_KEY=$("$CACHE_SCRIPT" key "$FILE" "$LINE" "$RULE" 2>/dev/null || echo "")
+fi
+
+# Check cache (unless --no-cache)
+if [[ $NO_CACHE -eq 0 ]] && [[ -n "$CACHE_KEY" ]]; then
+  CACHED_VERDICT=$("$CACHE_SCRIPT" get "$CACHE_KEY" 2>/dev/null || echo "")
+  
+  if [[ -n "$CACHED_VERDICT" ]]; then
+    echo "$CACHED_VERDICT"
+    echo ""
+    echo "(cached)"
+    exit 0
+  fi
+fi
+
+# If cache-only mode and we got here, it's a miss
+if [[ $CACHE_ONLY -eq 1 ]]; then
+  echo "Cache miss" >&2
+  exit 1
+fi
+
+# Get rule-specific prompt if it exists
+RULE_PROMPT="${SKILL_DIR}/prompts/${RULE#*/}.md"  # Strip prefix like "react-perf-async/"
+if [[ ! -f "$RULE_PROMPT" ]]; then
+  # Try with full rule name
+  RULE_PROMPT="${SKILL_DIR}/prompts/${RULE}.md"
+fi
+
+# If no code provided, extract from file
+if [[ -z "$CODE" ]] && [[ -n "$FILE" ]] && [[ -f "$FILE" ]]; then
+  CONTEXT_LINES="${LWJF_CONTEXT_LINES:-10}"
+  START=$((LINE - CONTEXT_LINES))
+  [[ $START -lt 1 ]] && START=1
+  END=$((LINE + CONTEXT_LINES))
+  CODE=$(sed -n "${START},${END}p" "$FILE")
+fi
+
+# Build the evaluation prompt
+EVAL_PROMPT=$(cat <<EOF
+# Warning Evaluation
+
+## Rule
+${RULE}
+
+## Location
+${FILE}:${LINE}
+
+## Code
+\`\`\`typescript
+${CODE}
+\`\`\`
+
+## Task
+Evaluate this warning and provide your verdict.
+EOF
+)
+
+# Include rule-specific guidance if available
+if [[ -f "$RULE_PROMPT" ]]; then
+  RULE_GUIDANCE=$(cat "$RULE_PROMPT")
+  EVAL_PROMPT="${EVAL_PROMPT}
+
+## Rule-Specific Guidance
+${RULE_GUIDANCE}"
+fi
+
+# Invoke pi as the judge
+# Using --no-session for fresh context (no prior conversation)
+# Using --print for non-interactive mode
+VERDICT=$(pi \
+  --provider "$(echo "$JUDGE_MODEL" | cut -d/ -f1)" \
+  --model "$(echo "$JUDGE_MODEL" | cut -d/ -f2-)" \
+  --append-system-prompt "$JUDGE_SYSTEM" \
+  --skills lwjf \
+  --no-session \
+  --no-tools \
+  -p "$EVAL_PROMPT" \
+  2>/dev/null)
+
+# Cache the verdict (unless --no-cache)
+if [[ $NO_CACHE -eq 0 ]] && [[ -n "$CACHE_KEY" ]]; then
+  "$CACHE_SCRIPT" set "$CACHE_KEY" "$VERDICT" 2>/dev/null || true
+fi
+
+# Output the verdict
+echo "$VERDICT"

@@ -1,0 +1,80 @@
+rule:
+  id: async-defer-await
+  name: "Defer Await Until Needed"
+  source: "vercel-react-best-practices"
+  source_file: "rules/async-defer-await.md"
+
+impact:
+  level: HIGH
+  description: "Avoids blocking unused code paths - critical for early returns"
+
+classification:
+  type: heuristic
+  detection:
+    method: ast
+    pattern: "Await expression followed by if statement with early return, where await result isn't used in the condition"
+    ast_selector: "BlockStatement > VariableDeclaration:has(AwaitExpression) + IfStatement:has(ReturnStatement)"
+    confidence: medium
+    false_positive_risk: high
+    false_positive_examples:
+      - "The awaited value IS used in the condition check"
+      - "The awaited value is used in the early return"
+      - "Prefetching is intentional for cache warming"
+
+enforcement:
+  edit_time:
+    action: warn
+    message: "Await before conditional branch. Consider deferring await until after the branch if not used in condition."
+  pre_commit:
+    action: judge
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      async function handleRequest(userId: string, skipProcessing: boolean) {
+        const userData = await fetchUserData(userId)
+        if (skipProcessing) {
+          return { skipped: true }
+        }
+        return processUserData(userData)
+      }
+    after: |
+      async function handleRequest(userId: string, skipProcessing: boolean) {
+        if (skipProcessing) {
+          return { skipped: true }
+        }
+        const userData = await fetchUserData(userId)
+        return processUserData(userData)
+      }
+  complexity: moderate
+  auto_fixable: false
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: used-in-condition
+      description: "Awaited value is used in the if condition"
+      evidence_required: "Show how the variable appears in the condition"
+    - category: used-in-return
+      description: "Awaited value is returned in the early return"
+      evidence_required: "Show the return statement using the variable"
+    - category: cache-warming
+      description: "Intentionally fetching early to warm cache"
+      evidence_required: "Explain the caching strategy"
+  invalid_reasons:
+    - "Assuming the early return is rare without data"
+    - "Not understanding that await blocks until resolved"
+
+judge:
+  evaluation_prompt: "prompts/async-defer-await.md"
+  context_lines: 15
+  related_rules: []
+
+tags:
+  - async
+  - await
+  - conditional
+  - optimization
+  - early-return

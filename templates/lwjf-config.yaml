@@ -1,0 +1,40 @@
+# LWJF Configuration
+#
+# Place this file in your project root as .lwjf.yaml
+
+# Suppression budget limits
+suppressions:
+  # Maximum suppressions allowed per file
+  max_per_file: 5
+  
+  # Maximum suppressions allowed per PR/commit
+  max_per_pr: 15
+  
+  # If total suppressions exceed this, require human approval
+  requires_human_above: 10
+
+# Rule overrides (optional)
+# Override enforcement for specific rules
+rules:
+  # Example: Make barrel imports an error instead of warning
+  # bundle-barrel-imports:
+  #   edit_time:
+  #     action: error
+  
+  # Example: Skip judgment for certain rules
+  # js-hoist-regexp:
+  #   pre_commit:
+  #     action: skip
+
+# File patterns to exclude from LWJF checks
+exclude:
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "**/*.spec.ts"
+  - "**/*.spec.tsx"
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/__tests__/**"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/build/**"

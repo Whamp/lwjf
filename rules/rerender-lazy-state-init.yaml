@@ -1,0 +1,64 @@
+rule:
+  id: rerender-lazy-state-init
+  name: "Lazy State Initialization"
+  source: "vercel-react-best-practices"
+  source_file: "rules/rerender-lazy-state-init.md"
+
+impact:
+  level: MEDIUM
+  description: "Wasted computation on every render - initializer runs unnecessarily"
+
+classification:
+  type: exact
+  detection:
+    method: ast
+    pattern: "useState() call with a CallExpression as argument (not wrapped in arrow function)"
+    ast_selector: "CallExpression[callee.name='useState'] > CallExpression"
+    confidence: high
+    false_positive_risk: low
+    false_positive_examples:
+      - "Intentionally cheap function calls (rare)"
+      - "Function that must be called fresh each time (very rare edge case)"
+
+enforcement:
+  edit_time:
+    action: error
+    message: "useState with immediate function call. Use lazy initializer: useState(() => fn())"
+  pre_commit:
+    action: skip  # Exact rule - no judgment needed
+  ci:
+    action: verify
+
+fix:
+  pattern:
+    before: |
+      const [state, setState] = useState(computeInitial())
+    after: |
+      const [state, setState] = useState(() => computeInitial())
+  complexity: trivial
+  auto_fixable: true
+
+suppression:
+  allowed: true
+  valid_reasons:
+    - category: cheap-computation
+      description: "Function is trivially cheap (returns constant, no computation)"
+      evidence_required: "Show the function body proving it's O(1) with no I/O"
+    - category: intentional-per-render
+      description: "Value genuinely needs to be different per render (extremely rare)"
+      evidence_required: "Explain why you need different initial values per render"
+  invalid_reasons:
+    - "Just saying 'it works' without performance consideration"
+    - "Not understanding that the function runs every render"
+
+judge:
+  evaluation_prompt: "prompts/rerender-lazy-state-init.md"
+  context_lines: 5
+  related_rules: []
+
+tags:
+  - react
+  - hooks
+  - useState
+  - performance
+  - initialization
